@@ -1,0 +1,245 @@
+{
+  "Version": "2019-10-30",
+  "StartAction": "faa9caa3-6683-4006-954b-f07ba1f0ad2b",
+  "Metadata": {
+    "entryPointPosition": {
+      "x": 40,
+      "y": 40
+    },
+    "ActionMetadata": {
+      "faa9caa3-6683-4006-954b-f07ba1f0ad2b": {
+        "position": {
+          "x": 148,
+          "y": 189.6
+        }
+      },
+      "23ed9a72-97ce-414e-bd4d-e62adfc40118": {
+        "position": {
+          "x": 962.4,
+          "y": 448
+        }
+      },
+      "a60ea7c5-9365-48d2-a148-8e8c006ce307": {
+        "position": {
+          "x": 396.8,
+          "y": 153.6
+        },
+        "parameters": {
+          "LambdaFunctionARN": {
+            "displayName": "summit-order-service"
+          }
+        },
+        "dynamicMetadata": {
+          "action": false,
+          "orderNumber": false,
+          "newAddress": false
+        }
+      },
+      "6ce20e50-8d34-47e7-963f-793f5cf5f8da": {
+        "position": {
+          "x": 960,
+          "y": 84
+        }
+      },
+      "39e2845d-a366-4546-87a4-3cba9e1de2ae": {
+        "position": {
+          "x": 963.2,
+          "y": 277.6
+        }
+      },
+      "c204fdbd-5113-43af-af85-ce314c16dcb3": {
+        "position": {
+          "x": 681.6,
+          "y": 155.2
+        },
+        "conditions": [],
+        "conditionMetadata": [
+          {
+            "id": "0871da4a-27e3-4a1e-bf07-3133edd37a5c",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "success"
+          },
+          {
+            "id": "f05db7e2-8ffa-44ea-83d9-db790ca2a57e",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "not_allowed"
+          }
+        ]
+      }
+    },
+    "Annotations": [],
+    "name": "ChangeDeliveryAddress",
+    "description": "Change Delivery Address",
+    "status": "published",
+    "settings": {
+      "input": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "orderNumber": {
+              "type": "string"
+            },
+            "newAddress": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "resultData": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "result": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "transitions": {
+        "results": [
+          {
+            "name": "Success",
+            "description": ""
+          },
+          {
+            "name": "NotAllowed",
+            "description": ""
+          },
+          {
+            "name": "Failed",
+            "description": ""
+          }
+        ]
+      }
+    },
+    "hash": {}
+  },
+  "Actions": [
+    {
+      "Parameters": {
+        "FlowLoggingBehavior": "Enabled"
+      },
+      "Identifier": "faa9caa3-6683-4006-954b-f07ba1f0ad2b",
+      "Type": "UpdateFlowLoggingBehavior",
+      "Transitions": {
+        "NextAction": "a60ea7c5-9365-48d2-a148-8e8c006ce307"
+      }
+    },
+    {
+      "Parameters": {
+        "ResultData": {
+          "result": "failed"
+        }
+      },
+      "Identifier": "23ed9a72-97ce-414e-bd4d-e62adfc40118",
+      "Type": "EndFlowModuleExecution",
+      "Transitions": {}
+    },
+    {
+      "Parameters": {
+        "LambdaFunctionARN": "arn:aws:lambda:us-west-2:462768837425:function:summit-order-service",
+        "InvocationTimeLimitSeconds": "3",
+        "InvocationType": "SYNCHRONOUS",
+        "LambdaInvocationAttributes": {
+          "action": "updateAddress",
+          "orderNumber": "$.Modules.Input.orderNumber",
+          "newAddress": "$.Modules.Input.newAddress"
+        },
+        "ResponseValidation": {
+          "ResponseType": "STRING_MAP"
+        }
+      },
+      "Identifier": "a60ea7c5-9365-48d2-a148-8e8c006ce307",
+      "Type": "InvokeLambdaFunction",
+      "Transitions": {
+        "NextAction": "c204fdbd-5113-43af-af85-ce314c16dcb3",
+        "Errors": [
+          {
+            "NextAction": "c204fdbd-5113-43af-af85-ce314c16dcb3",
+            "ErrorType": "NoMatchingError"
+          }
+        ]
+      }
+    },
+    {
+      "Parameters": {
+        "ResultData": {
+          "result": "success"
+        }
+      },
+      "Identifier": "6ce20e50-8d34-47e7-963f-793f5cf5f8da",
+      "Type": "EndFlowModuleExecution",
+      "Transitions": {}
+    },
+    {
+      "Parameters": {
+        "ResultData": {
+          "result": "not_allowed"
+        }
+      },
+      "Identifier": "39e2845d-a366-4546-87a4-3cba9e1de2ae",
+      "Type": "EndFlowModuleExecution",
+      "Transitions": {}
+    },
+    {
+      "Parameters": {
+        "ComparisonValue": "$.External.result"
+      },
+      "Identifier": "c204fdbd-5113-43af-af85-ce314c16dcb3",
+      "Type": "Compare",
+      "Transitions": {
+        "NextAction": "23ed9a72-97ce-414e-bd4d-e62adfc40118",
+        "Conditions": [
+          {
+            "NextAction": "6ce20e50-8d34-47e7-963f-793f5cf5f8da",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "success"
+              ]
+            }
+          },
+          {
+            "NextAction": "39e2845d-a366-4546-87a4-3cba9e1de2ae",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "not_allowed"
+              ]
+            }
+          }
+        ],
+        "Errors": [
+          {
+            "NextAction": "23ed9a72-97ce-414e-bd4d-e62adfc40118",
+            "ErrorType": "NoMatchingCondition"
+          }
+        ]
+      }
+    }
+  ],
+  "Settings": {
+    "InputParameters": [],
+    "OutputParameters": [],
+    "Transitions": [
+      {
+        "DisplayName": "Success",
+        "ReferenceName": "Success",
+        "Description": ""
+      },
+      {
+        "DisplayName": "Error",
+        "ReferenceName": "Error",
+        "Description": ""
+      }
+    ]
+  }
+}

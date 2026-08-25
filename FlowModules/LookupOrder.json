@@ -1,0 +1,219 @@
+{
+  "Version": "2019-10-30",
+  "StartAction": "c24f573b-0ab3-482d-9c43-c5ad0832a78e",
+  "Metadata": {
+    "entryPointPosition": {
+      "x": 40,
+      "y": 40
+    },
+    "ActionMetadata": {
+      "c24f573b-0ab3-482d-9c43-c5ad0832a78e": {
+        "position": {
+          "x": 152.8,
+          "y": 119.2
+        }
+      },
+      "264314fa-5904-41c1-9b9c-78e585052759": {
+        "position": {
+          "x": 417.6,
+          "y": 96.8
+        },
+        "parameters": {
+          "LambdaFunctionARN": {
+            "displayName": "summit-order-service"
+          }
+        },
+        "dynamicMetadata": {
+          "action": false,
+          "orderNumber": false
+        }
+      },
+      "e5870e90-c001-487f-ac9f-f1f5c4d9d27a": {
+        "position": {
+          "x": 988,
+          "y": 24
+        }
+      },
+      "31cd28bc-c149-4d54-9311-156eeffe9f41": {
+        "position": {
+          "x": 699.2,
+          "y": 64.8
+        },
+        "conditions": [],
+        "conditionMetadata": [
+          {
+            "id": "7a875c75-8581-4162-a09f-3995387658be",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "found"
+          }
+        ]
+      },
+      "efb4000a-b9eb-4358-b503-baaf767755a2": {
+        "position": {
+          "x": 1004,
+          "y": 271.2
+        }
+      }
+    },
+    "Annotations": [],
+    "name": "LookupOrder",
+    "description": "Look up",
+    "status": "published",
+    "settings": {
+      "input": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "orderNumber": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "resultData": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "customer": {
+              "type": "string"
+            },
+            "item": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "deliveryDate": {
+              "type": "string"
+            },
+            "address": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "transitions": {
+        "results": [
+          {
+            "name": "Found",
+            "description": ""
+          },
+          {
+            "name": "NotFound",
+            "description": ""
+          }
+        ]
+      }
+    },
+    "hash": {}
+  },
+  "Actions": [
+    {
+      "Parameters": {
+        "FlowLoggingBehavior": "Enabled"
+      },
+      "Identifier": "c24f573b-0ab3-482d-9c43-c5ad0832a78e",
+      "Type": "UpdateFlowLoggingBehavior",
+      "Transitions": {
+        "NextAction": "264314fa-5904-41c1-9b9c-78e585052759"
+      }
+    },
+    {
+      "Parameters": {
+        "LambdaFunctionARN": "arn:aws:lambda:us-west-2:462768837425:function:summit-order-service",
+        "InvocationTimeLimitSeconds": "3",
+        "InvocationType": "SYNCHRONOUS",
+        "LambdaInvocationAttributes": {
+          "action": "lookup",
+          "orderNumber": "$.Modules.Input.orderNumber"
+        },
+        "ResponseValidation": {
+          "ResponseType": "STRING_MAP"
+        }
+      },
+      "Identifier": "264314fa-5904-41c1-9b9c-78e585052759",
+      "Type": "InvokeLambdaFunction",
+      "Transitions": {
+        "NextAction": "31cd28bc-c149-4d54-9311-156eeffe9f41",
+        "Errors": [
+          {
+            "NextAction": "31cd28bc-c149-4d54-9311-156eeffe9f41",
+            "ErrorType": "NoMatchingError"
+          }
+        ]
+      }
+    },
+    {
+      "Parameters": {
+        "Result": "Found",
+        "ResultData": {
+          "customer": "$.External.customer",
+          "item": "$.External.item",
+          "status": "$.External.status",
+          "deliveryDate": "$.External.deliveryDate",
+          "address": "$.External.address"
+        }
+      },
+      "Identifier": "e5870e90-c001-487f-ac9f-f1f5c4d9d27a",
+      "Type": "EndFlowModuleExecution",
+      "Transitions": {}
+    },
+    {
+      "Parameters": {
+        "ComparisonValue": "$.External.result"
+      },
+      "Identifier": "31cd28bc-c149-4d54-9311-156eeffe9f41",
+      "Type": "Compare",
+      "Transitions": {
+        "NextAction": "efb4000a-b9eb-4358-b503-baaf767755a2",
+        "Conditions": [
+          {
+            "NextAction": "e5870e90-c001-487f-ac9f-f1f5c4d9d27a",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "found"
+              ]
+            }
+          }
+        ],
+        "Errors": [
+          {
+            "NextAction": "efb4000a-b9eb-4358-b503-baaf767755a2",
+            "ErrorType": "NoMatchingCondition"
+          }
+        ]
+      }
+    },
+    {
+      "Parameters": {
+        "ResultData": {
+          "status": "not_found"
+        }
+      },
+      "Identifier": "efb4000a-b9eb-4358-b503-baaf767755a2",
+      "Type": "EndFlowModuleExecution",
+      "Transitions": {}
+    }
+  ],
+  "Settings": {
+    "InputParameters": [],
+    "OutputParameters": [],
+    "Transitions": [
+      {
+        "DisplayName": "Success",
+        "ReferenceName": "Success",
+        "Description": ""
+      },
+      {
+        "DisplayName": "Error",
+        "ReferenceName": "Error",
+        "Description": ""
+      }
+    ]
+  }
+}
