@@ -1,0 +1,373 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Backend for the Amazon Connect AI agent tutorial (Summit Outdoor Co.):
+  a DynamoDB orders table, a Python 3.12 Lambda order service, least-privilege
+  IAM, seeded sample orders, and optional association with a Connect instance.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Core resources
+        Parameters:
+          - ResourcePrefix
+          - AddressChangeAllowedStatuses
+      - Label:
+          default: Amazon Connect (optional)
+        Parameters:
+          - ConnectInstanceArn
+    ParameterLabels:
+      ResourcePrefix:
+        default: Name prefix for the table and function
+      AddressChangeAllowedStatuses:
+        default: Order statuses that still allow an address change
+      ConnectInstanceArn:
+        default: Connect instance ARN (leave blank to associate manually)
+
+Parameters:
+  ResourcePrefix:
+    Type: String
+    Default: summit
+    AllowedPattern: "^[a-z][a-z0-9-]{1,20}$"
+    Description: >-
+      Lowercase prefix used to name the DynamoDB table and Lambda function.
+      Lets you deploy more than once in the same account without collisions.
+
+  AddressChangeAllowedStatuses:
+    Type: String
+    Default: "processing,shipped"
+    Description: >-
+      Comma-separated order statuses for which a delivery address change is
+      permitted. Anything else is refused by the Lambda.
+
+  ConnectInstanceArn:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional. Full ARN of your Amazon Connect instance. If provided, the
+      stack associates the Lambda with the instance so flows can invoke it.
+      Leave blank to do that step by hand in the console (recommended if you
+      want to demo it on camera).
+
+Conditions:
+  AssociateWithConnect: !Not [!Equals [!Ref ConnectInstanceArn, ""]]
+
+Resources:
+  # ---------------------------------------------------------------- data ----
+  OrdersTable:
+    Type: AWS::DynamoDB::Table
+    UpdateReplacePolicy: Delete
+    DeletionPolicy: Delete
+    Properties:
+      TableName: !Sub "${ResourcePrefix}-orders"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: orderNumber
+          AttributeType: S
+      KeySchema:
+        - AttributeName: orderNumber
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+      SSESpecification:
+        SSEEnabled: true
+
+  # ------------------------------------------------------- order service ----
+  OrderServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: OrdersTableAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Least privilege on purpose: two actions, one table ARN.
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt OrdersTable.Arn
+        - PolicyName: WriteLogs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:*"
+
+  OrderServiceLogGroup:
+    Type: AWS::Logs::LogGroup
+    UpdateReplacePolicy: Delete
+    DeletionPolicy: Delete
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ResourcePrefix}-order-service"
+      RetentionInDays: 7
+
+  OrderServiceFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: OrderServiceLogGroup
+    Properties:
+      FunctionName: !Sub "${ResourcePrefix}-order-service"
+      Description: Order lookup and delivery address updates for the Connect AI agent.
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: index.lambda_handler
+      Role: !GetAtt OrderServiceRole.Arn
+      MemorySize: 512          # more memory = more CPU = shorter cold starts
+      Timeout: 5               # fail fast, well inside Connect's 8s ceiling
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+          ADDRESS_CHANGE_ALLOWED_STATUSES: !Ref AddressChangeAllowedStatuses
+      Code:
+        ZipFile: |
+          """Order service for the Summit Outdoor Amazon Connect AI agent.
+
+          Returns a FLAT dict of string key/value pairs. Amazon Connect will not
+          accept nested objects or non-string values from a Lambda response.
+          """
+          import os
+          from typing import Any, Dict, Optional
+
+          import boto3
+          from botocore.exceptions import ClientError
+
+          # Module scope: reused across warm invocations. Building the client
+          # inside the handler adds latency to EVERY call.
+          _table = boto3.resource("dynamodb").Table(os.environ["ORDERS_TABLE"])
+
+          _ALLOWED = {
+              s.strip().lower()
+              for s in os.environ.get("ADDRESS_CHANGE_ALLOWED_STATUSES", "").split(",")
+              if s.strip()
+          }
+
+
+          def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, str]:
+              params = event.get("Details", {}).get("Parameters", {})
+              action = (params.get("action") or "").strip()
+              if action == "lookup":
+                  return _lookup(params)
+              if action == "updateAddress":
+                  return _update_address(params)
+              return {"result": "error", "message": "Unknown action"}
+
+
+          def _lookup(params: Dict[str, str]) -> Dict[str, str]:
+              order_number = _normalize(params.get("orderNumber"))
+              if not order_number:
+                  return {"result": "error", "message": "Missing order number"}
+
+              item = _get(order_number)
+              if item is None:
+                  return {"result": "error", "message": "Lookup failed"}
+              if not item:
+                  return {"result": "not_found"}
+
+              return {
+                  "result": "found",
+                  "customer": str(item.get("customer", "")),
+                  "item": str(item.get("item", "")),
+                  "status": str(item.get("status", "")),
+                  "deliveryDate": str(item.get("deliveryDate", "")),
+                  "address": str(item.get("address", "")),
+              }
+
+
+          def _update_address(params: Dict[str, str]) -> Dict[str, str]:
+              order_number = _normalize(params.get("orderNumber"))
+              new_address = (params.get("newAddress") or "").strip()
+              if not order_number or not new_address:
+                  return {"result": "error", "message": "Missing order number or address"}
+
+              # Read first: the rule depends on current status, and it is
+              # enforced HERE rather than in the prompt. Instructions guide a
+              # model; a conditional binds it.
+              item = _get(order_number)
+              if item is None:
+                  return {"result": "error", "message": "Lookup failed"}
+              if not item:
+                  return {"result": "not_found"}
+
+              status = str(item.get("status", "")).strip().lower()
+              if status not in _ALLOWED:
+                  return {"result": "not_allowed", "status": status}
+
+              try:
+                  _table.update_item(
+                      Key={"orderNumber": order_number},
+                      UpdateExpression="SET address = :a",
+                      ConditionExpression="attribute_exists(orderNumber)",
+                      ExpressionAttributeValues={":a": new_address},
+                  )
+              except ClientError as exc:
+                  if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                      return {"result": "not_found"}
+                  print(f"DynamoDB error on update: {exc}")
+                  return {"result": "error", "message": "Update failed"}
+
+              return {"result": "success", "address": new_address}
+
+
+          def _get(order_number: str) -> Optional[Dict[str, Any]]:
+              """Item, {} when absent, None on error."""
+              try:
+                  return _table.get_item(Key={"orderNumber": order_number}).get("Item") or {}
+              except ClientError as exc:
+                  print(f"DynamoDB error on get: {exc}")
+                  return None
+
+
+          def _normalize(value: Any) -> str:
+              """Callers say order numbers aloud; normalize case and spacing."""
+              return (value or "").strip().upper().replace(" ", "")
+
+  # ------------------------------------------------------- sample data ------
+  SeederRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SeedOrdersTable
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:BatchWriteItem
+                Resource: !GetAtt OrdersTable.Arn
+        - PolicyName: WriteLogs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:*"
+
+  SeederFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ResourcePrefix}-orders-seeder"
+      Description: CloudFormation custom resource that loads sample orders.
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: index.lambda_handler
+      Role: !GetAtt SeederRole.Arn
+      MemorySize: 256
+      Timeout: 60
+      Code:
+        ZipFile: |
+          import boto3
+          import cfnresponse
+
+          ORDERS = [
+              {
+                  "orderNumber": "SO4471",
+                  "customer": "Dana Whitfield",
+                  "item": "Ridgeline 65L Backpack",
+                  "status": "shipped",
+                  "deliveryDate": "2026-09-04",
+                  "address": "218 Larkspur Ave, Boulder CO",
+              },
+              {
+                  "orderNumber": "SO4472",
+                  "customer": "Marcus Ihejirika",
+                  "item": "Alpine 3-Season Tent",
+                  "status": "processing",
+                  "deliveryDate": "2026-09-11",
+                  "address": "77 Beacon St, Portland OR",
+              },
+              {
+                  "orderNumber": "SO4473",
+                  "customer": "Priya Raman",
+                  "item": "Trailhead Down Jacket",
+                  "status": "delivered",
+                  "deliveryDate": "2026-08-29",
+                  "address": "1204 Cedar Rd, Asheville NC",
+              },
+          ]
+
+
+          def lambda_handler(event, context):
+              # Always respond, or the stack hangs for an hour.
+              try:
+                  if event["RequestType"] in ("Create", "Update"):
+                      table_name = event["ResourceProperties"]["TableName"]
+                      table = boto3.resource("dynamodb").Table(table_name)
+                      with table.batch_writer() as batch:
+                          for order in ORDERS:
+                              batch.put_item(Item=order)
+                      data = {"ItemsWritten": str(len(ORDERS))}
+                  else:
+                      # Delete: the table goes with the stack, nothing to undo.
+                      data = {"ItemsWritten": "0"}
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, data, "seed")
+              except Exception as exc:  # noqa: BLE001
+                  print(f"Seeding failed: {exc}")
+                  cfnresponse.send(
+                      event, context, cfnresponse.FAILED, {"Error": str(exc)}, "seed"
+                  )
+
+  SeedSampleOrders:
+    Type: AWS::CloudFormation::CustomResource
+    Properties:
+      ServiceToken: !GetAtt SeederFunction.Arn
+      TableName: !Ref OrdersTable
+      # Bump this string to force a re-seed on stack update.
+      SeedVersion: "1"
+
+  # ----------------------------------------------------- Connect wiring -----
+  ConnectInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: AssociateWithConnect
+    Properties:
+      FunctionName: !GetAtt OrderServiceFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: connect.amazonaws.com
+      SourceArn: !Ref ConnectInstanceArn
+
+  ConnectLambdaAssociation:
+    Type: AWS::Connect::IntegrationAssociation
+    Condition: AssociateWithConnect
+    Properties:
+      InstanceId: !Ref ConnectInstanceArn
+      IntegrationType: LAMBDA_FUNCTION
+      IntegrationArn: !GetAtt OrderServiceFunction.Arn
+
+Outputs:
+  OrdersTableName:
+    Description: DynamoDB table holding the sample orders.
+    Value: !Ref OrdersTable
+
+  OrderServiceFunctionName:
+    Description: Select this function in the Invoke AWS Lambda function block.
+    Value: !Ref OrderServiceFunction
+
+  OrderServiceFunctionArn:
+    Description: ARN of the order service Lambda.
+    Value: !GetAtt OrderServiceFunction.Arn
+
+  ConnectAssociationStatus:
+    Description: Whether the stack associated the Lambda with a Connect instance.
+    Value: !If
+      - AssociateWithConnect
+      - "Associated. The function is ready to select in flow blocks."
+      - "Not associated. Add it manually: Connect instance > Flows > AWS Lambda."
